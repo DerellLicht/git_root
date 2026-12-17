@@ -59,6 +59,7 @@ import fnmatch
 import json
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -142,6 +143,45 @@ def find_engine_resource_dir(libclang_path: str) -> str | None:
     return str(version_dirs[-1]) if version_dirs else None
 
 
+# Cygwin's GCC reports its search dirs as Cygwin paths (/usr/...), which the
+# Windows-native libclang cannot open, so every TU fails on <windows.h>.
+# Convert them with the cygpath.exe that sits beside the compiler.  When there
+# is no cygpath.exe there (tdm32, llvm-mingw, ...) the list is returned as is.
+def to_native_paths(compiler_exe: str, dirs: list[str]) -> list[str]:
+    found = shutil.which(compiler_exe) or compiler_exe
+    cygpath = Path(found).with_name("cygpath.exe")
+    if not dirs or not cygpath.is_file():
+        return dirs
+    # cygpath converts all arguments in one call, one output line per input
+    result = subprocess.run(
+        [str(cygpath), "-m", *dirs], capture_output=True, text=True, timeout=30
+    )
+    converted = result.stdout.splitlines()
+    if result.returncode != 0 or len(converted) != len(dirs):
+        sys.exit(f"cygpath failed to convert include dirs: {result.stderr.strip()}")
+    return converted
+
+
+# GCC's own builtin headers (lib/gcc/<triple>/<ver>/include and include-fixed)
+# declare intrinsics that clang cannot parse, so put the libclang engine's
+# resource dir in their place.  The position matters: it must stay after the
+# C++ library dirs and before the C runtime dirs.  With no GCC builtin dir in
+# the list (a clang toolchain), the engine dir goes at the end.
+def use_engine_headers(dirs: list[str], engine_dir: str) -> list[str]:
+    gcc_builtin = re.compile(r"lib/gcc/[^/]+/[^/]+/include(-fixed)?/?$")
+    result = []
+    placed = False
+    for d in dirs:
+        if not gcc_builtin.search(d.replace("\\", "/")):
+            result.append(d)
+        elif not placed:
+            result.append(engine_dir)
+            placed = True
+    if not placed:
+        result.append(engine_dir)
+    return result
+
+
 def query_compiler_isystem_dirs(compiler_exe: str, extra_args: list[str]) -> list[str]:
     cmd = [compiler_exe, "-E", "-v", "-x", "c++"] + extra_args + ["-"]
     try:
@@ -154,7 +194,8 @@ def query_compiler_isystem_dirs(compiler_exe: str, extra_args: list[str]) -> lis
     if start_marker not in stderr:
         return []
     section = stderr.split(start_marker, 1)[1].split(end_marker, 1)[0]
-    return [ln.strip().split(" (")[0] for ln in section.splitlines() if ln.strip()]
+    dirs = [ln.strip().split(" (")[0] for ln in section.splitlines() if ln.strip()]
+    return to_native_paths(compiler_exe, dirs)
 
 
 def query_compiler_target(compiler_exe: str) -> str | None:
@@ -217,7 +258,7 @@ def build_parse_args(entry: dict, target: str | None, libclang_path: str | None,
         if libclang_path:
             engine_resource_dir = find_engine_resource_dir(libclang_path)
             if engine_resource_dir:
-                isystem_dirs.append(engine_resource_dir)
+                isystem_dirs = use_engine_headers(isystem_dirs, engine_resource_dir)
         if isystem_cache is not None:
             isystem_cache[cache_key] = isystem_dirs
 
