@@ -29,6 +29,13 @@ git rm <path_to_submodule>
 git commit -m "Removed submodule "  
 rm -rf .git/modules/<path_to_submodule>  
 
+- how to archive/de-archive a repo  
+With the gh CLI (this is what your `deprecate-repo.cmd` uses):
+
+   `gh repo archive DerellLicht/REPONAME --yes`
+
+   To undo it, run `gh repo unarchive DerellLicht/REPONAME` .
+
 - Initial commit to new remote repository  
 [first, create empty repository with this name, on Github ]  
 git init .  
@@ -121,6 +128,10 @@ git push origin --delete <branchName>
 git branch -m <newname>  
 git push origin -u <newname>  
 git push origin --delete <oldname>    
+
+- switch to new branch  
+git fetch [origin]  
+git checkout <new_branch_name>
   
 - git merge  
 check out target branch (merge-to branch)  
